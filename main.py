@@ -197,7 +197,8 @@ class IntentBridge(Star):
         tools=tools if tools is not None else await self.route_tools(event,req)
         speech=speech if speech is not None else await self.speech_status(event)
         history=[]
-        for item in (req.contexts or [])[-8:]:
+        turn = event.get_extra("_private_dialogue")
+        for item in (turn.history if turn else req.contexts or [])[-8:]:
             if isinstance(item,dict) and isinstance(item.get('content'),str):
                 history.append({'role':item.get('role'),'content':item['content'][:600]})
         provider=str(self.config.get('router_provider_id','') or '')
@@ -267,10 +268,23 @@ class IntentBridge(Star):
         text=str(event.message_str or '').strip()
         if not text or text.startswith(('/', '!', '／', '！')):
             return
+        turn = event.get_extra("_private_dialogue")
+        if turn:
+            previous = self._corrections.last(event)
+            if previous and not turn.focus:
+                turn.route = True
+            if not turn.route and req.func_tool:
+                turn.candidates(req.func_tool.tools)
+            if not turn.route:
+                self._corrections.remember(event, {"calls": []})
+                return
         self.record('begin', event)
         identity = event.get_extra('_intent_bridge_record_id', None)
         speech=await self.speech_status(event)
         tools=await self.route_tools(event,req)
+        if turn:
+            previous_names = (previous or {}).get("tools", [])
+            tools = turn.route_candidates(tools, previous_names)
         if not tools and not speech['voice_reply']:
             self.record('patch', identity, status='no_tools', reason='当前会话没有可用路由能力', unavailable=event.get_extra('_intent_bridge_unavailable_tools', {}))
             return
@@ -449,6 +463,9 @@ class IntentBridge(Star):
     async def on_request(self,event: AstrMessageEvent,req: ProviderRequest):
         """Dispatch only after all persona/companion tool filters have run."""
         if not self.allowed(event):return
+        turn = event.get_extra("_private_dialogue")
+        if turn and not turn.route:
+            return
         rejected=set(event.get_extra('_intent_bridge_rejected_tools',[]))
         tools=[t for t in await self.route_tools(event,req) if t.name not in rejected]
         if rejected and req.func_tool:
@@ -463,7 +480,7 @@ class IntentBridge(Star):
         if unavailable and req.func_tool:
             req.func_tool=copy.copy(req.func_tool)
             req.func_tool.tools=[t for t in req.func_tool.tools if t.name not in unavailable]
-        if not event.get_extra('_intent_bridge_catalog_injected',False):
+        if not turn and not event.get_extra('_intent_bridge_catalog_injected',False):
             speech=await self.speech_status(event)
             speech_guide=''
             if speech['speech_to_text']:
