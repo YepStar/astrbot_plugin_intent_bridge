@@ -102,8 +102,10 @@ async def test_research_partial_failure_preserves_other_platform_and_no_error_se
 @pytest.mark.asyncio
 async def test_plugin_activation_and_session_policy():
  b,c,e=harness();star=NS(name='sample',root_dir_name='sample',activated=True,reserved=False,star_cls='instance');c.get_all_stars.return_value=[star]
- with patch('bridge_test_pkg.catalog.SessionPluginManager.is_plugin_enabled_for_session',new=AsyncMock(return_value=False)):
-  assert await plugin_for(c,e,'sample') is None
+ assert await plugin_for(c,e,'sample') == 'instance'
+ c.get_config.return_value={'disabled_plugins':['sample']}
+ assert await plugin_for(c,e,'sample') is None
+ c.get_config.return_value={}
  star.activated=False
  assert await plugin_for(c,e,'sample') is None
 
@@ -247,6 +249,7 @@ async def test_real_astrbot_stt_preprocess_feeds_original_intent_event(transcrip
  stt=NS(get_text=AsyncMock(return_value=transcript))
  c.get_using_stt_provider_async=AsyncMock(return_value=stt)
  stage=PreProcessStage();stage.config={};stage.platform_settings={}
+ c.get_config.return_value={'provider_stt_settings':{'enable':True}}
  stage.stt_settings={'enable':True};stage.plugin_manager=NS(context=c)
  with patch.object(Record,'convert_to_file_path',new=AsyncMock(return_value='/tmp/intent-test.wav')),patch('astrbot.core.pipeline.preprocess_stage.stage.ensure_wav',new=AsyncMock(return_value='/tmp/intent-test.wav')):
   await stage.process(e)

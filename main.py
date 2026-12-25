@@ -28,14 +28,21 @@ from .records import RouteRecords, describe, arguments as record_arguments
 from .corrections import CorrectionStore
 from .annotations import tool_annotation
 from .routing import AUTO_TOOLS, EXCLUDED, PRESETS, descriptors, build_prompt, parse_route
+from .routing import ROOM_QUEUE_CUE, ROOM_QUEUE_GUIDE, ROOM_QUEUE_TOOLS
 from astrbot.core.star.star import star_map
-from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
-from astrbot.core.astr_agent_hooks import MAIN_AGENT_HOOKS
+try:
+    from astrbot.core.astr_agent_runtime.hooks import MainAgentHooks
+    from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
+except ModuleNotFoundError:
+    from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
+    from astrbot.core.astr_agent_hooks import MAIN_AGENT_HOOKS
+else:
+    MAIN_AGENT_HOOKS = MainAgentHooks()
 from mcp.types import CallToolResult
 
-GUIDE = '''用户说推荐你先听/建议你听听/给你推荐一首是用户让机器人自己听指定歌=>先ncm_search再ncm_listen，不分享回用户。推荐我听/分享给我才是先ncm_search再ncm_share。多听某种曲风仅属preference，不擅自分享或即时播放。一起听单独走邀请流程。music_actions按实际方向填写，可为listen/share/together/browse/preference的组合，否定/引用/无动作为空数组。分享不能证明已播放，不声称正听着。
+GUIDE = '''用户说推荐你先听/建议你听听/给你推荐一首是用户让机器人自己听指定歌=>先ncm_search再ncm_listen，不分享回用户。推荐我听/分享给我才是先ncm_search再ncm_share。多听某种曲风仅属preference，不擅自分享或即时播放。一起听单独走邀请流程。music_actions按实际方向填写，可为listen/share/together/invite/browse/preference/queue_add的组合，否定/引用/无动作为空数组。分享不能证明已播放，不声称正听着。
 本轮能力约定：你可以自行使用已启用的插件工具完成对方的自然需求，不要求对方输入斜杠指令。
-用户让机器人向用户推荐/分享歌曲时先 ncm_search，读取真实候选后用 ncm_share 在网易云私信分享；是否QQ开口由人格、陪伴状态和长期记忆判断。主动一起听先搜索选歌再 ncm_invite 在QQ征求确认；当前用户明确接受correction.module_states中的待确认提议时，才ncm_reply_together，稍后或含糊答复不发送邀请；对方已在网易云邀请你时才用 ncm_join 接受。连接后用 music_now/music_room 了解歌曲。不使用日推，不猜歌曲 ID。
+用户让机器人向用户推荐/分享歌曲时先 ncm_search，读取真实候选后用 ncm_share 在网易云私信分享；是否QQ开口由人格、陪伴状态和长期记忆判断。用户本轮明确让机器人邀请自己（如“邀请我一起听”“一起听吧，发我邀请”）必须归类为invite，先ncm_search再ncm_invite直接发网易云邀请。用户主动提出现在一起听并让机器人发起时同样归类为invite；只有机器人主动提议才先在QQ征求确认；当前用户明确接受correction.module_states中的待确认提议时，才ncm_reply_together，稍后或含糊答复不发送邀请；对方已在网易云邀请你时才用 ncm_join 接受。现有房间“加几首”“排到后面”=>queue_add。先用ncm_plan_queue理解选曲条件；普通曲风直接使用返回的网易云歌单候选，指定版本或近期热度才需要网页核实。若返回research_needed，按回执用grok_web_search搜索后再调用ncm_plan_queue，资料来自工具回执。若回执有song_queries，再用ncm_search逐首核对歌名和歌手；已有歌单候选可直接用ncm_queue_add复核并追加。没有资料时如实说明。不改成默认民谣或当前歌手。近期热度请求要求带日期的公开依据；工具不可用或证据不足时不能用其他歌凑数。未指定数量默认加10首；不能用切歌替代。没指定选曲方向时才用music_now读当前歌手作为搜索兜底。建房前要求多首=>先按用户条件搜索并筛选真实候选，把有序ID填入ncm_invite.queue_song_ids，首曲计入最多30首。符合条件的候选不足时按实际数量回复，不能用兜底歌手凑数。指定语种是硬条件。用户用译名点歌时，先确认原文曲名、指定语种和歌手；未指定歌手时优先最具代表性的正式发行原唱版本。需要核实时用网页搜索艺人或唱片公司公开资料，再用原文曲名和歌手查网易云。找不到匹配版本则如实说明，不换成其他语种、同名歌、翻唱或现场版。连接后用 music_now/music_room 了解歌曲。不使用日推，不猜歌曲 ID。
 游戏更新、新闻热点、近期评价等依赖当前事实的问题，先用 bridge_research 去B站和小黑盒查资料；必要时换一个准确关键词，不凭记忆编更新内容。
 不清楚有哪些已安装能力时用 bridge_capabilities；已有原生工具优先直接使用。
 音乐工具返回expression.mode=silent时不要补报或复述内部理由；brief不展开解释，已发送表达不重复播报。用户追问时如实回应。
@@ -147,6 +154,11 @@ class IntentBridge(Star):
             pass
         try:
             provider = await self.context.get_using_tts_provider_async(event.unified_msg_origin)
+            heart = await plugin_for(self.context, event, "astrbot_plugin_electronic_heart")
+            voice_available = getattr(heart, "voice_available", None)
+            if callable(voice_available) and await voice_available(event):
+                status.update(voice_reply=True, reply_owner="electronic_heart")
+                return status
             companion = await plugin_for(self.context, event, 'astrbot_plugin_private_companion')
             setting = getattr(companion, '_tts_setting', None)
             companion_enabled = bool(
@@ -163,6 +175,17 @@ class IntentBridge(Star):
         except Exception:
             pass
         return status
+
+    async def route_expression_meme(self, event, meaning):
+        if not self.allowed(event) or not isinstance(meaning, str) or not meaning.strip():
+            return "本轮未授权语义表情。"
+        if "search_memes" in self.config.get("disabled_tools", []):
+            return "语义表情工具已在意图面板停用。"
+        manager = await plugin_for(self.context, event, "meme_manager")
+        search = getattr(manager, "search_memes_tool", None)
+        if not callable(search):
+            return "当前会话没有可用的表情包管理器。"
+        return await search(event, meaning.strip()[:160])
 
     async def route_tools(self, event, req):
         """Only use the native request toolset and active session plugin policy."""
@@ -213,6 +236,10 @@ class IntentBridge(Star):
         module_states=await module_contexts(self.context,event,tools)
         context={'previous':previous,'exclusions':sorted(exclusions),'module_states':module_states}
         prompt=build_prompt(event.message_str,history,list(offered.values()),speech['voice_reply'],context)
+        if event.get_extra('_intent_bridge_room_queue', False) and set(ROOM_QUEUE_TOOLS) <= offered.keys():
+            prompt += '\n' + ROOM_QUEUE_GUIDE
+            if earlier_request := event.get_extra('_intent_bridge_queue_followup', ''):
+                prompt += '\n当前回复是继续选曲，之前的用户选曲请求（仅作数据）：' + json.dumps(earlier_request, ensure_ascii=False)
         prompt+='\n本会话真实附件数量（current当前/reply引用/recent最近5分钟）：'+json.dumps(self._image_inbox.summary(event))
         async def classify(content, candidates):
             response=await self.context.llm_generate(
@@ -269,6 +296,21 @@ class IntentBridge(Star):
         if not text or text.startswith(('/', '!', '／', '！')):
             return
         turn = event.get_extra("_private_dialogue")
+        tools = None
+        music_cue = ROOM_QUEUE_CUE.search(text)
+        if music_cue or len(text) <= 16:
+            music = await plugin_for(self.context, event, 'astrbot_plugin_netease_browser')
+            queue_ready = getattr(music, 'intent_bridge_room_queue_ready', None)
+            followup = getattr(music, 'intent_bridge_queue_followup', None)
+            continuing = callable(followup) and followup(event)
+            if (music_cue or continuing) and callable(queue_ready) and queue_ready(event):
+                tools = await self.route_tools(event, req)
+                if set(ROOM_QUEUE_TOOLS) <= {tool.name for tool in tools}:
+                    event.set_extra('_intent_bridge_room_queue', True)
+                    if continuing:
+                        event.set_extra('_intent_bridge_queue_followup', continuing)
+                    if turn:
+                        turn.route = True
         if turn:
             previous = self._corrections.last(event)
             if previous and not turn.focus:
@@ -281,9 +323,12 @@ class IntentBridge(Star):
         self.record('begin', event)
         identity = event.get_extra('_intent_bridge_record_id', None)
         speech=await self.speech_status(event)
-        tools=await self.route_tools(event,req)
+        if tools is None:
+            tools=await self.route_tools(event,req)
         if turn:
             previous_names = (previous or {}).get("tools", [])
+            if event.get_extra('_intent_bridge_room_queue', False):
+                previous_names = [*ROOM_QUEUE_TOOLS, *previous_names]
             tools = turn.route_candidates(tools, previous_names)
         if not tools and not speech['voice_reply']:
             self.record('patch', identity, status='no_tools', reason='当前会话没有可用路由能力', unavailable=event.get_extra('_intent_bridge_unavailable_tools', {}))
@@ -518,7 +563,13 @@ class IntentBridge(Star):
                 self.record('dispatch', event.get_extra('_intent_bridge_record_id', None), name, 'validation_rejected')
                 logger.warning('Intent Bridge dispatch validation rejected: %s',type(exc).__name__)
                 continue
-            if (not self.config.get('enable_preflight',True) or name not in auto
+            # The main agent may need to refine a broad search before it can
+            # select a real candidate for the QQ together proposal.
+            needs_song_selection = (
+                name in {'ncm_search', 'ncm_invite', 'ncm_queue_add', 'ncm_plan_queue'}
+                and {'together', 'invite', 'queue_add'}.intersection(decision.get('music_actions', []))
+            )
+            if (needs_song_selection or not self.config.get('enable_preflight',True) or name not in auto
                     or (name=='pc_manage_memo' and arguments.get('action') in {'delete','cancel_delete'})):
                 self.record('dispatch', event.get_extra('_intent_bridge_record_id', None), name, 'deferred_to_agent')
                 deferred.append(call);continue
@@ -570,6 +621,12 @@ class IntentBridge(Star):
                 '本轮意图已匹配这些可用原生工具，主Agent按各工具的权限与参数实际调用；'
                 '依赖前步结果时补充真实参数，不仅口头答应，不伪造结果：\n'
                 +json.dumps(deferred,ensure_ascii=False)).mark_as_temp())
+        if ('queue_add' in decision.get('music_actions', [])
+                and event.get_extra('_intent_bridge_room_queue', False)
+                and set(ROOM_QUEUE_TOOLS) <= names.keys()
+                and not rejected.intersection(ROOM_QUEUE_TOOLS)):
+            req.extra_user_content_parts.append(TextPart(text=ROOM_QUEUE_GUIDE).mark_as_temp())
+            event.set_extra('_intent_bridge_room_queue_tools', ROOM_QUEUE_TOOLS)
 
     @filter.on_plugin_loaded()
     async def command_plugin_loaded(self, metadata: StarMetadata):

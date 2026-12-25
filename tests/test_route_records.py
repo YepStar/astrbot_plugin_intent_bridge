@@ -13,12 +13,12 @@ from bridge_test_pkg.records import RouteRecords,describe
 def tool(name='ncm_search'):
     return FunctionTool(name=name,description='搜索真实歌曲',parameters={'type':'object','properties':{'query':{'type':'string'}},'required':['query']})
 
-async def classified(text='推荐你先听安和桥',calls=None):
+async def classified(text='推荐你先听安和桥',calls=None,music_actions=None):
     b,c,e=harness();e.message_str=text
     offered=[tool()]
     b.speech_status=AsyncMock(return_value={'voice_reply':False,'speech_to_text':False})
     b.route_tools=AsyncMock(return_value=offered)
-    c.llm_generate.return_value=NS(completion_text=json.dumps({'mode':'auto','kind':'normal','music_actions':['listen'],'calls':calls if calls is not None else [{'name':'ncm_search','arguments':{'query':'安和桥'}}]}))
+    c.llm_generate.return_value=NS(completion_text=json.dumps({'mode':'auto','kind':'normal','music_actions':music_actions or ['listen'],'calls':calls if calls is not None else [{'name':'ncm_search','arguments':{'query':'安和桥'}}]}))
     req=ProviderRequest(prompt=text,func_tool=ToolSet(tools=offered))
     await b.route_speech(e,req)
     return b,c,e,req
@@ -191,3 +191,18 @@ async def test_records_api_validates_and_filters_layers_without_model_calls():
     assert (await (await client.get('/records?category=uncalled')).get_json())['total']==0
     assert (await client.get('/records?category=bogus')).status_code==400
     c.llm_generate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["together", "invite", "queue_add"])
+async def test_together_search_remains_available_for_main_agent(action):
+    b, _, e, req = await classified('一起听，邀请我', music_actions=[action])
+    b.config['extra_auto_tools'] = ['ncm_search']
+    b.execute_native = AsyncMock()
+
+    await b.on_request(e, req)
+
+    b.execute_native.assert_not_awaited()
+    row = b.records_store.find(e.get_extra('_intent_bridge_record_id'))
+    assert row['dispatch']['ncm_search'] == 'deferred_to_agent'
+    assert [t.name for t in req.func_tool.tools] == ['ncm_search']

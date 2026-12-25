@@ -2,7 +2,10 @@
 from astrbot.core.star.filter.command import CommandFilter
 from astrbot.core.star.star import star_map
 from astrbot.core.star.star_handler import star_handlers_registry, EventType
-from astrbot.core.star.session_plugin_manager import SessionPluginManager
+try:
+    from astrbot.core.star.session_plugin_manager import SessionPluginManager
+except ModuleNotFoundError:
+    SessionPluginManager = None
 
 
 async def plugin_for(context, event, name):
@@ -13,7 +16,9 @@ async def plugin_for(context, event, name):
         for allowed in [cfg.get('plugin_set', ['*']), event.plugins_name]:
             if allowed is not None and allowed != ['*'] and star.name not in allowed and not star.reserved:
                 return None
-        if not await SessionPluginManager.is_plugin_enabled_for_session(event.unified_msg_origin, star.name):
+        if not star.reserved and star.name in cfg.get('disabled_plugins', []):
+            return None
+        if SessionPluginManager is not None and not await SessionPluginManager.is_plugin_enabled_for_session(event.unified_msg_origin, star.name):
             return None
         return star.star_cls
     return None

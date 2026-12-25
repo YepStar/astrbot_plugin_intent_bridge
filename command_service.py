@@ -32,7 +32,10 @@ from astrbot.core.astr_agent_context import AstrAgentContext
 from astrbot.core.star.filter.command import CommandFilter, GreedyStr
 from astrbot.core.star.filter.command_group import CommandGroupFilter
 from astrbot.core.star.filter.permission import PermissionTypeFilter
-from astrbot.core.star.session_plugin_manager import SessionPluginManager
+try:
+    from astrbot.core.star.session_plugin_manager import SessionPluginManager
+except ModuleNotFoundError:
+    SessionPluginManager = None
 from astrbot.core.star.star import StarMetadata, star_map
 from astrbot.core.star.star_handler import (
     EventType,
@@ -454,9 +457,14 @@ class CommandService:
         event_permitted = star_handlers_registry.get_handlers_by_event_type(
             EventType.AdapterMessageEvent, plugins_name=event.plugins_name
         )
-        permitted = await SessionPluginManager.filter_handlers_by_session(
-            event, permitted
-        )
+        if SessionPluginManager is not None:
+            permitted = await SessionPluginManager.filter_handlers_by_session(event, permitted)
+        disabled_plugins = set(cfg.get("disabled_plugins", []))
+        permitted = [
+            handler for handler in permitted
+            if (metadata := star_map.get(handler.handler_module_path)) is None
+            or metadata.reserved or metadata.name not in disabled_plugins
+        ]
         permitted_ids = {id(item) for item in permitted} & {
             id(item) for item in event_permitted
         }
@@ -471,8 +479,10 @@ class CommandService:
             and owner.name not in event.plugins_name
         ):
             raise PermissionError("当前事件未启用命令工具插件。")
-        if not await SessionPluginManager.is_plugin_enabled_for_session(
-            event.unified_msg_origin, owner.name
+        if owner.name in disabled_plugins or (
+            SessionPluginManager is not None and not await SessionPluginManager.is_plugin_enabled_for_session(
+                event.unified_msg_origin, owner.name
+            )
         ):
             raise PermissionError("当前会话已禁用命令工具插件。")
         if self.closed or not tool.active or self.tools.get(tool.key) is not tool:
